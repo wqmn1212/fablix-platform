@@ -1,0 +1,13 @@
+export const PIPELINE_STATES = [
+  "INQUIRY_RECEIVED",
+  "SUPPLIER_MATCHING",
+  "QUOTATION_ISSUED",
+  "SAMPLE_PRODUCTION",
+  "MASS_PRODUCTION",
+  "LOCAL_QC",
+  "SHIPPING_CUSTOMS",
+] as const;
+
+export type PipelineState = (typeof PIPELINE_STATES)[number];
+
+export const ALL_STATUSES = [...PIPELINE_STATES, "COMPLETED", "CANCELLED"] as const;

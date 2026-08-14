@@ -1,0 +1,232 @@
+// Fablix Platform — Prisma schema
+// Dev datasource: SQLite (swap DATABASE_URL to Postgres in production)
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ──────────────────────────────────────────────────────────────
+
+enum UserRole {
+  MASTER // full system control
+  ADMIN // internal operator / manager
+  STAFF // internal operator
+  MEMBER // client / buyer
+}
+
+enum ClientCategory {
+  MANUFACTURING // custom manufacturing (design/drawings)
+  SOURCING // finished goods sourcing
+}
+
+enum InquiryType {
+  TYPE_A // new manufacturing with drawings
+  TYPE_B // stock / finished goods sourcing
+}
+
+enum InquiryStatus {
+  INQUIRY_RECEIVED
+  SUPPLIER_MATCHING
+  QUOTATION_ISSUED
+  SAMPLE_PRODUCTION
+  MASS_PRODUCTION
+  LOCAL_QC
+  SHIPPING_CUSTOMS
+  COMPLETED
+  CANCELLED
+}
+
+enum QuoteStatus {
+  DRAFT
+  ISSUED
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+enum SenderType {
+  CLIENT
+  OPERATOR
+  SYSTEM
+}
+
+enum FileCategory {
+  CAD_3D
+  CAD_2D
+  BOM
+  IMAGE
+  VIDEO
+  CONTRACT
+  QC_REPORT
+  OTHER
+}
+
+// ─── Core entities ──────────────────────────────────────────────────────
+
+model User {
+  id             String         @id @default(cuid())
+  email          String         @unique
+  passwordHash   String
+  name           String
+  phone          String?
+  companyName    String?
+  businessRegNo  String?
+  role           UserRole       @default(MEMBER)
+  clientCategory ClientCategory?
+  locale         String         @default("ko")
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  inquiries  Inquiry[]
+  messages   Message[]
+  ndas       Nda[]
+  assignedInquiries Inquiry[] @relation("AssignedOperator")
+
+  @@map("users")
+}
+
+model Nda {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  signedName String
+  signedAt   DateTime @default(now())
+  documentUrl String?
+
+  @@map("ndas")
+}
+
+model Inquiry {
+  id          String        @id @default(cuid())
+  userId      String
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  inquiryType InquiryType
+  title       String
+  status      InquiryStatus @default(INQUIRY_RECEIVED)
+
+  // Common
+  targetQty       Int?
+  targetAnnualQty Int?
+  targetPrice     Float?
+  ndaRequired     Boolean      @default(false)
+
+  // Type A: custom manufacturing
+  material         String?
+  color            String?
+  surfaceFinish    String?
+  certifications   String? // comma separated: KC,CE,FDA
+
+  // Type B: sourcing
+  referenceLinks    String? // newline separated URLs
+  customization     String? // RAW | LOGO_PRINT | CUSTOM_PACKAGING (comma separated)
+
+  assignedOperatorId String?
+  assignedOperator   User?   @relation("AssignedOperator", fields: [assignedOperatorId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  files      InquiryFile[]
+  quotes     Quote[]
+  messages   Message[]
+  milestones Milestone[]
+
+  @@map("inquiries")
+}
+
+model InquiryFile {
+  id        String       @id @default(cuid())
+  inquiryId String
+  inquiry   Inquiry      @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+  fileUrl   String
+  fileName  String
+  fileType  FileCategory @default(OTHER)
+  createdAt DateTime     @default(now())
+
+  @@map("inquiry_files")
+}
+
+model Supplier {
+  id          String   @id @default(cuid())
+  factoryName String
+  location    String
+  category    String
+  rating      Float    @default(0)
+  defectRate  Float    @default(0)
+  contactInfo String?
+  notes       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  quotes Quote[]
+
+  @@map("suppliers")
+}
+
+model Quote {
+  id         String      @id @default(cuid())
+  inquiryId  String
+  inquiry    Inquiry     @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+  supplierId String?
+  supplier   Supplier?   @relation(fields: [supplierId], references: [id])
+  status     QuoteStatus @default(DRAFT)
+
+  // Internal cost inputs (operator only — never serialized to client-facing API)
+  factoryCostRmb Float
+  exchangeRate   Float // buffer exchange rate, RMB -> KRW
+  dutyRatePct    Float @default(0) // customs + VAT combined %
+  unitFreight    Float @default(0) // KRW per unit
+  marginPct      Float // internal margin %, 0-1
+
+  // Derived / client-facing figures (computed by the calc engine, stored for history)
+  netCostKrw       Float
+  clientUnitPrice  Float
+  quantity         Int
+  totalItemPrice   Float
+  shippingFee      Float @default(0)
+  vatAmount        Float @default(0)
+  totalAmount      Float
+
+  tieredPricing String? // JSON string: [{qty, unitPrice}]
+  exchangeRateClause String @default("본 견적은 발주 시점 환율에 따라 변동될 수 있습니다.")
+
+  issuedAt   DateTime?
+  approvedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@map("quotes")
+}
+
+model Message {
+  id            String     @id @default(cuid())
+  inquiryId     String
+  inquiry       Inquiry    @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+  senderId      String?
+  sender        User?      @relation(fields: [senderId], references: [id])
+  senderType    SenderType
+  content       String
+  emailMessageId String?
+  createdAt     DateTime   @default(now())
+
+  @@map("messages")
+}
+
+model Milestone {
+  id          String    @id @default(cuid())
+  inquiryId   String
+  inquiry     Inquiry   @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+  title       String
+  targetDate  DateTime
+  isCompleted Boolean   @default(false)
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@map("milestones")
+}
